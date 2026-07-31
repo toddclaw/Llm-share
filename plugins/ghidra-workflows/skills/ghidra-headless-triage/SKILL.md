@@ -13,16 +13,20 @@ shared workflow. Replace it with your team's real one.
 
 ## Prerequisites
 
-`analyzeHeadless` must exist under the configured Ghidra install. Check before doing
-anything else:
+Resolve the Ghidra install first. Under Claude Code this comes from the plugin's
+configuration prompt; under opencode and pi there is no prompt, so it comes from the
+environment. Take whichever is set:
 
 ```bash
-ls "$CLAUDE_PLUGIN_OPTION_GHIDRA_INSTALL_DIR/support/analyzeHeadless"
+GHIDRA="${CLAUDE_PLUGIN_OPTION_GHIDRA_INSTALL_DIR:-$GHIDRA_INSTALL_DIR}"
+PROJECTS="${CLAUDE_PLUGIN_OPTION_PROJECT_DIR:-${GHIDRA_PROJECT_DIR:-/work/ghidra-projects}}"
+ls "$GHIDRA/support/analyzeHeadless"
 ```
 
-If that path is missing, the plugin is not configured. Tell the user to run
-`/plugin` → `ghidra-workflows` → configure, and stop. Ghidra also needs a JDK on `PATH`
-(`java -version`); say so rather than attempting an install.
+If that path is missing the plugin is not configured. Say so and stop — under Claude Code
+point the user at `/plugin` → `ghidra-workflows` → configure; under opencode or pi tell them
+to export `GHIDRA_INSTALL_DIR`. Ghidra also needs a JDK on `PATH` (`java -version`); report
+that rather than attempting an install.
 
 ## Import and analyse
 
@@ -30,10 +34,8 @@ Create the project and run auto-analysis once per binary. This is the slow step 
 on a large binary — so do it a single time and reuse the project afterwards.
 
 ```bash
-"$CLAUDE_PLUGIN_OPTION_GHIDRA_INSTALL_DIR/support/analyzeHeadless" \
-  "$CLAUDE_PLUGIN_OPTION_PROJECT_DIR" <project-name> \
+"$GHIDRA/support/analyzeHeadless" "$PROJECTS" <project-name> \
   -import <binary-path> \
-  -scriptPath "${CLAUDE_PLUGIN_ROOT}/scripts" \
   -postScript ExportDecompiled.java <output-dir>
 ```
 

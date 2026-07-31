@@ -7,7 +7,12 @@ USER root
 RUN dnf install -y git openssh-clients python3 && dnf clean all
 
 # --- agents -------------------------------------------------------------------
-RUN npm install -g @anthropic-ai/claude-code @mariozechner/pi
+# Install whichever your team uses; the bootstrap wires up only what it finds on PATH,
+# so an image with a subset of these works without any change to the config below.
+RUN npm install -g \
+      @anthropic-ai/claude-code \
+      opencode-ai \
+      @mariozechner/pi-coding-agent
 
 # --- bake the host key in ------------------------------------------------------
 # Claude Code suppresses interactive SSH prompts, so an unknown host key fails the

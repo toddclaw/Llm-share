@@ -28,7 +28,7 @@ plugins/my-workflow/
 ```
 
 Everything else is optional: `scripts/`, `agents/`, `hooks/hooks.json`, `.mcp.json`, and
-`bin/` (anything there becomes a bare command on the agent's `PATH`).
+`bin/`. Those extras are **Claude Code only** — see [Keeping it portable](#keeping-it-portable).
 
 ## 2. Write the SKILL.md
 
@@ -116,7 +116,7 @@ tool's abbreviations, not just its formal name.
 ```bash
 claude plugin validate .
 claude plugin validate plugins/my-workflow
-plugins/llm-share/scripts/catalog-search.py <terms you expect to match>
+plugins/llm-share/bin/llm-share search <terms you expect to match>
 ```
 
 Then install it from the local checkout and actually use it:
@@ -152,10 +152,42 @@ users only get updates when the string changes. Omit `version` entirely and ever
 counts as a new version, which is fine for fast-moving internal plugins but gives you no way
 to hold a known-good release.
 
-## Keeping it usable from pi
+## Keeping it portable
 
-`package.json` globs `./plugins/*/skills`, so a plugin placed correctly is picked up by pi
-with no extra work. Two things to keep in mind: pi has no `userConfig`, so read configuration
-from the environment as well and document the variable in your skill body; and pi installs
-the whole catalog rather than a subset, so your skill's `description` needs to be specific
-enough not to fire on unrelated tasks.
+Your plugin lands in Claude Code, opencode and pi. A plugin that is **only** `SKILL.md`
+files works identically in all three and needs nothing extra from you — that is the case to
+aim for.
+
+Everything beyond skills is Claude Code-specific:
+
+| Component | Claude Code | opencode | pi |
+|---|---|---|---|
+| `skills/<name>/SKILL.md` | yes | yes | yes |
+| `userConfig` prompting | yes | no | no |
+| `hooks/`, `bin/`, `.mcp.json` | yes | no (own formats) | no (own formats) |
+
+Two rules follow, and ignoring either produces a plugin that quietly does nothing for two
+thirds of the team:
+
+**Read configuration from the environment, not just `userConfig`.** Claude Code prompts and
+exports `CLAUDE_PLUGIN_OPTION_<KEY>`; the others never prompt at all. Accept a plain
+variable as well, and document it in the skill body:
+
+```markdown
+Set `GHIDRA_INSTALL_DIR` to your Ghidra install. Under Claude Code this is filled in
+from the plugin's configuration prompt; under opencode and pi, export it yourself.
+```
+
+**Do not let a skill depend on a hook having run.** If a hook is what makes your workflow
+correct, the skill body must still work — or must detect the situation and say so — when
+that hook was never loaded.
+
+Test the portable path by pointing opencode at your checkout and confirming the skill is
+actually loaded, which catches frontmatter mistakes that `claude plugin validate` does not:
+
+```bash
+opencode debug skill | grep my-workflow
+```
+
+`name` must be lowercase, hyphenated, ≤64 chars and match the folder name; a skill with no
+`description` is silently dropped by opencode rather than reported.

@@ -7,22 +7,29 @@ A new engineer starts a container and types:
 > "I heard Jon is doing some cool ghidra workflows with our llm models, can you help me set it up?"
 
 and the agent finds Jon's work, installs it, and configures it — without anyone knowing a
-plugin name, a repo URL, or a command.
+plugin name, a repo URL, a command, or which of Claude Code, opencode and pi they happen to
+be running.
 
 ## Four changes to the original sketch
 
 The starting proposal was: a config file holding an API key, a GitLab token, and the names
 of the share repos. Each of those four pieces is worth reconsidering.
 
-### 1. Don't build a config format — Claude Code already has one
+### 1. Don't invent a config format — write each agent's own
 
-`settings.json` has `extraKnownMarketplaces` (where catalogs live) and `enabledPlugins`
-(what's turned on), and plugins declare their own settings via `userConfig`, which prompts
-the user at enable time and routes `sensitive: true` values to the OS keychain instead of a
-file. A hand-rolled config file would need its own parser, its own precedence rules, its own
-secret handling, and its own migration story — and the agents would still read the built-in
-settings underneath it. Use the built-in mechanism and you inherit the `/plugin` UI, update
-checking, and version pinning for free.
+Every one of the three already has a native way to register skills, and each has features
+the others lack. A bespoke config file would have to be *translated* into those anyway, so
+it buys nothing and adds a parser, precedence rules, secret handling and a migration story.
+
+There is still one thing genuinely worth recording centrally: **which plugins are enabled**.
+Three agents cannot each be the source of truth for that without drifting. So `llm-share`
+keeps a single small state file listing enabled plugins, and treats each agent's config as
+a *projection* of it. That is one line of intent, not a config format — it holds no
+secrets, no repo list, and nothing an agent could have told us itself.
+
+Doing it this way also means each agent keeps its own strengths: Claude Code gets real
+plugins with `userConfig` prompting and keychain-backed secrets; opencode gets
+`skills.paths`; pi gets its skills directory.
 
 ### 2. Don't list repo names — list one catalog
 
@@ -61,40 +68,50 @@ read-only, to the catalog group, and prefer SSH when you can.
 
 ### 4. Add the piece that makes the natural-language ask work
 
-This is the part no built-in covers, and it's the whole request. Adding a marketplace makes
-plugins *installable*; it does not make them *findable by an agent*. Claude has no reason to
-know a catalog exists, and `/plugin` is a UI the user has to drive.
+This is the part no built-in covers, and it's the whole request. Registering a catalog makes
+skills *installable*; it does not make them *findable by an agent*. None of the three has
+any reason to know a catalog exists, and browsing one is a UI the user has to drive.
 
-So the one thing worth building is a small always-installed plugin — `llm-share` — whose
-skill triggers on phrasings like "I heard Jon is doing X" and "does anyone here have
-something for Y", searches the catalog, and runs the install. Its search matches **author
-names** alongside keywords and descriptions, which is what makes "jon ghidra" resolve when
-the user knows a person but not a plugin.
+So the one thing worth building is a small always-enabled plugin — `llm-share` — whose skill
+triggers on phrasings like "I heard Jon is doing X" and "does anyone here have something for
+Y", searches the catalog, and runs the install. Its search matches **author names** alongside
+keywords and descriptions, which is what makes "jon ghidra" resolve when the user knows a
+person but not a plugin.
 
-That plugin is pre-enabled in the container image. It is the only thing the image knows
+It ships one `SKILL.md` and one command, `llm-share`, and both work identically under all
+three agents — so the skill never has to branch on which one is running, and a user who
+switches agents does not relearn anything. `llm-share install` reconciles every agent
+present, not just the one asking, which means a developer running two of them does not end
+up with them silently diverging.
+
+That plugin is enabled by the container bootstrap. It is the only thing the image knows
 about, and everything else is discovered through it.
 
 ## How it fits together
 
 ```
-  Container image                    GitLab
-  ┌──────────────────────┐          ┌──────────────────────────────┐
-  │ claude / pi          │          │ llm-share/catalog            │
-  │                      │  ──────► │  .claude-plugin/             │
-  │ bootstrap:           │  refresh │    marketplace.json  ◄─ the  │
-  │  extraKnownMarket-   │          │  plugins/                only│
-  │    places = [catalog]│          │    llm-share/       thing you│
-  │  enabledPlugins =    │          │    ghidra-workflows/ configure
-  │    [llm-share]       │          │  package.json (pi)           │
-  └──────────────────────┘          └──────────────────────────────┘
-       ▲                                   │
-       │ install on demand                 │ entries may also point at
-       └───────────────────────────────────┤ per-team repos:
-                                           │  jon/ghidra-plugin.git
-                                           └  appsec/burp-plugin.git
+  Container image                              GitLab
+  ┌────────────────────────────────┐          ┌─────────────────────────────┐
+  │ bootstrap                      │          │ llm-share/catalog           │
+  │   git clone ───────────────────┼────────► │  .claude-plugin/            │
+  │   install llm-share            │  refresh │    marketplace.json ◄── the │
+  │   llm-share sync               │          │  plugins/              only │
+  │        │                       │          │    llm-share/     thing you │
+  │        │ one enabled-set       │          │      bin/llm-share configure│
+  │        ▼                       │          │    ghidra-workflows/        │
+  │  ┌─────────────────────────┐   │          │  package.json (pi)          │
+  │  │ Claude Code  marketplace│   │          └─────────────────────────────┘
+  │  │ opencode     skills.paths│  │                     │
+  │  │ pi           symlinks   │   │                     │ entries may also
+  │  └─────────────────────────┘   │                     │ point at per-team
+  └────────────────────────────────┘                     │ repos:
+                                                         │  jon/ghidra.git
+                                                         └  appsec/burp.git
 ```
 
-**Secrets** flow in from podman at runtime and are never part of that picture.
+State lives in one file (`~/.local/state/llm-share/state.json`); each agent's config is a
+projection of it, never a second source of truth. **Secrets** flow in from podman at runtime
+and are never part of this picture.
 
 ### Repo topology
 
@@ -108,23 +125,45 @@ there is no lock-in to pay for up front.
 Use `CODEOWNERS` to give teams ownership of their directories without giving them separate
 repos. That gets you the review boundary, which is the part that actually matters.
 
-### Serving both Claude Code and pi
+### Serving Claude Code, opencode and pi
 
-Both tools discover skills the same way: a `skills/` directory containing `<name>/SKILL.md`.
-So one repo serves both, with two thin manifests over the same content:
+All three discover skills through the same primitive: a directory containing
+`<name>/SKILL.md` with `name` and `description` frontmatter. That is the portable core, and
+it is why one repo can serve all three without anything being emulated or converted.
 
-| | Claude Code | pi |
-|---|---|---|
-| Manifest | `.claude-plugin/marketplace.json`, `.claude-plugin/plugin.json` | `package.json` → `pi.skills` |
-| Install | `claude plugin install ghidra-workflows@llm-share` | `pi install git:gitlab.example.com/llm-share/catalog` |
-| Skills land in | `~/.claude/plugins/cache/` | `~/.pi/agent/git/` |
+Where they differ is only in how a directory gets registered, so `llm-share` projects one
+enabled-set onto three native mechanisms:
 
-Write the skill once. The `SKILL.md` body is portable; only the manifests differ.
+| | Claude Code | opencode | pi |
+|---|---|---|---|
+| Registration | marketplace + `enabledPlugins` | `skills.paths` array | symlinks into the skills dir |
+| Config file | `~/.claude/settings.json` | `~/.config/opencode/opencode.json` | `~/.pi/agent/skills/` |
+| Selective install | yes, per plugin | yes, per path | yes, per skill |
+| Reload | `/reload-plugins` | restart | restart |
+| Config prompting | `userConfig` | none | none |
+| Beyond skills | hooks, MCP, agents, `bin/` | plugins (TS/JS), MCP, agents | extensions, MCP |
 
-The asymmetry to know about: pi installs the whole package, so its users get every skill in
-the catalog rather than a chosen subset, and pi has no equivalent of `userConfig` prompting.
-Skills that need configuration should read it from the environment and say so in their body,
-which works under both tools.
+Two things fall out of that table and are worth stating plainly.
+
+**Only Claude Code prompts for configuration.** A plugin declaring `userConfig` gets a
+prompt at enable time and keychain storage for `sensitive` values. opencode and pi have no
+equivalent, so any skill needing configuration must *also* read it from the environment and
+say which variables in its body. Skills that depend on `userConfig` alone silently do
+nothing under two of the three agents.
+
+**Only Claude Code has a real plugin container.** Hooks, MCP servers, and `bin/` entries are
+Claude Code features; opencode and pi have their own, incompatible equivalents. A plugin
+that is *only* a set of `SKILL.md` files works everywhere. One that leans on hooks degrades
+to just its skills elsewhere — which is fine, as long as the skill body does not assume the
+hook ran.
+
+The practical rule for authors: **write the capability as skills, and treat everything else
+as a Claude Code-only enhancement.**
+
+There is one convenient overlap worth knowing: opencode auto-loads `~/.claude/skills/` and
+`~/.agents/skills/` with no configuration at all. That makes those directories a viable
+zero-config path, but this design does not rely on it — explicit `skills.paths` keeps
+opencode's enabled set independent of Claude Code's rather than silently coupling them.
 
 ## Security model
 

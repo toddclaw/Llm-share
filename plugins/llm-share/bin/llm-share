@@ -1,0 +1,422 @@
+#!/usr/bin/env python3
+"""llm-share — one shared skill catalog, projected into Claude Code, opencode and pi.
+
+The catalog is cloned once. Which plugins are enabled is recorded in one place.
+Everything else is a projection of that state onto whichever agents are installed,
+using each one's own native mechanism:
+
+    Claude Code   marketplace + enabledPlugins in ~/.claude/settings.json
+    opencode      skills.paths in ~/.config/opencode/opencode.json
+    pi            symlinks into ~/.pi/agent/skills/
+
+Commands:
+    llm-share search <terms...>    find plugins by topic, tool or teammate
+    llm-share list                 show the catalog and what is enabled
+    llm-share install <plugin>...  enable plugins, then reconcile
+    llm-share remove <plugin>...   disable plugins, then reconcile
+    llm-share sync                 refresh the clone and reconcile
+    llm-share doctor               report how each agent is wired up
+"""
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+MARKETPLACE = os.environ.get("LLM_SHARE_MARKETPLACE", "llm-share")
+DISCOVERY_PLUGIN = "llm-share"
+HOME = Path.home()
+
+
+def env_path(name, default):
+    return Path(os.environ.get(name) or default).expanduser()
+
+
+CATALOG = env_path("LLM_SHARE_CATALOG_DIR", HOME / ".local/share/llm-share/catalog")
+STATE = env_path("LLM_SHARE_STATE", HOME / ".local/state/llm-share/state.json")
+CLAUDE_DIR = env_path("CLAUDE_CONFIG_DIR", HOME / ".claude")
+OPENCODE_CFG = env_path("LLM_SHARE_OPENCODE_CONFIG", HOME / ".config/opencode/opencode.json")
+PI_SKILLS = env_path("LLM_SHARE_PI_SKILLS", HOME / ".pi/agent/skills")
+
+
+def log(msg):
+    print(f"[llm-share] {msg}", file=sys.stderr)
+
+
+# --- state --------------------------------------------------------------------
+
+
+def load_state():
+    try:
+        data = json.loads(STATE.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        data = {}
+    enabled = data.get("enabled")
+    if not isinstance(enabled, list):
+        enabled = []
+    # Discovery is always on; it is how anything else gets found.
+    if DISCOVERY_PLUGIN not in enabled:
+        enabled.insert(0, DISCOVERY_PLUGIN)
+    return {"enabled": enabled}
+
+
+def save_state(state):
+    STATE.parent.mkdir(parents=True, exist_ok=True)
+    STATE.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
+
+
+def read_json(path, default):
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return default
+    return value if isinstance(value, type(default)) else default
+
+
+def write_json(path, value):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(json.dumps(value, indent=2) + "\n", encoding="utf-8")
+    tmp.replace(path)
+
+
+# --- catalog ------------------------------------------------------------------
+
+
+def load_catalog():
+    manifest = CATALOG / ".claude-plugin" / "marketplace.json"
+    if not manifest.is_file():
+        # Running straight from a checkout, for authoring and tests. This file sits
+        # at <root>/plugins/llm-share/bin/, so the catalog root is three levels up.
+        local = Path(__file__).resolve().parents[3] / ".claude-plugin" / "marketplace.json"
+        if local.is_file():
+            manifest = local
+        else:
+            log(f"no catalog at {CATALOG}. Run: llm-share sync")
+            sys.exit(2)
+    data = read_json(manifest, {})
+    if not isinstance(data.get("plugins"), list):
+        log(f"{manifest} has no plugins array")
+        sys.exit(2)
+    return data, manifest.parent.parent
+
+
+def entry_for(catalog, name):
+    for entry in catalog["plugins"]:
+        if entry.get("name") == name:
+            return entry
+    return None
+
+
+def haystack(entry):
+    parts = [entry.get(k, "") for k in ("name", "displayName", "description", "category")]
+    for key in ("keywords", "tags"):
+        value = entry.get(key)
+        if isinstance(value, list):
+            parts.extend(str(v) for v in value)
+    author = entry.get("author")
+    if isinstance(author, dict):
+        parts.append(author.get("name", ""))
+        parts.append(author.get("email", "").split("@")[0].replace(".", " "))
+    elif isinstance(author, str):
+        parts.append(author)
+    return " ".join(parts).lower()
+
+
+def render(entry, enabled):
+    name = entry.get("name", "<unnamed>")
+    mark = "*" if name in enabled else " "
+    lines = [f"  {mark} {name}"]
+    if entry.get("description"):
+        lines.append(f"      {entry['description']}")
+    author = entry.get("author")
+    who = author.get("name") if isinstance(author, dict) else author
+    meta = [f"owner: {who}"] if who else []
+    if entry.get("version"):
+        meta.append(f"version: {entry['version']}")
+    tags = entry.get("tags") or entry.get("keywords") or []
+    if isinstance(tags, list) and tags:
+        meta.append("tags: " + ", ".join(str(t) for t in tags[:6]))
+    if meta:
+        lines.append("      " + " | ".join(meta))
+    return "\n".join(lines)
+
+
+def skill_dirs(root, plugin):
+    """Skill roots a plugin contributes: <root>/plugins/<plugin>/skills."""
+    path = root / "plugins" / plugin / "skills"
+    return [path] if path.is_dir() else []
+
+
+# --- per-agent projections ----------------------------------------------------
+# Each returns a short status string, or None when that agent is not installed.
+
+
+def have(binary):
+    return shutil.which(binary) is not None
+
+
+def reconcile_claude(root, enabled):
+    if not have("claude"):
+        return None
+    settings_path = CLAUDE_DIR / "settings.json"
+    settings = read_json(settings_path, {})
+
+    markets = settings.get("extraKnownMarketplaces")
+    if not isinstance(markets, dict):
+        markets = {}
+    markets[MARKETPLACE] = {"source": {"source": "directory", "path": str(root)}}
+    settings["extraKnownMarketplaces"] = markets
+
+    plugins = settings.get("enabledPlugins")
+    if not isinstance(plugins, dict):
+        plugins = {}
+    for key in [k for k in plugins if k.endswith(f"@{MARKETPLACE}")]:
+        del plugins[key]
+    for name in enabled:
+        plugins[f"{name}@{MARKETPLACE}"] = True
+    settings["enabledPlugins"] = plugins
+
+    write_json(settings_path, settings)
+
+    # A Claude Code *session* materialises a marketplace declared in settings at
+    # startup, but the `claude plugin` subcommands do not — they only see
+    # marketplaces that have actually been fetched, so an install straight after
+    # writing settings fails with "not found in marketplace". Add it explicitly
+    # first. Both calls are idempotent.
+    subprocess.run(
+        ["claude", "plugin", "marketplace", "add", str(root), "--scope", "user"],
+        capture_output=True, check=False,
+    )
+    subprocess.run(
+        ["claude", "plugin", "marketplace", "update", MARKETPLACE],
+        capture_output=True, check=False,
+    )
+    failed = []
+    for name in enabled:
+        result = subprocess.run(
+            ["claude", "plugin", "install", f"{name}@{MARKETPLACE}", "--scope", "user"],
+            capture_output=True, text=True, check=False,
+        )
+        if result.returncode:
+            failed.append(name)
+    if failed:
+        return f"{len(enabled) - len(failed)}/{len(enabled)} plugin(s); FAILED: {', '.join(failed)}"
+    return f"{len(enabled)} plugin(s) via marketplace"
+
+
+def reconcile_opencode(root, enabled):
+    if not have("opencode"):
+        return None
+    config = read_json(OPENCODE_CFG, {})
+    config.setdefault("$schema", "https://opencode.ai/config.json")
+
+    skills = config.get("skills")
+    if not isinstance(skills, dict):
+        skills = {}
+    ours = [str(d) for name in enabled for d in skill_dirs(root, name)]
+    # Drop paths we previously wrote, keep anything the user added by hand.
+    keep = [
+        p for p in skills.get("paths", [])
+        if isinstance(p, str) and not p.startswith(str(root))
+    ]
+    skills["paths"] = keep + ours
+    config["skills"] = skills
+
+    write_json(OPENCODE_CFG, config)
+    return f"{len(ours)} skill path(s) in {OPENCODE_CFG.name} (restart opencode)"
+
+
+def reconcile_pi(root, enabled):
+    if not have("pi"):
+        return None
+    PI_SKILLS.mkdir(parents=True, exist_ok=True)
+    wanted = {}
+    for name in enabled:
+        for skills_root in skill_dirs(root, name):
+            for skill in sorted(skills_root.iterdir()):
+                if (skill / "SKILL.md").is_file():
+                    wanted[skill.name] = skill
+
+    # Only ever touch symlinks that point into the catalog; leave the user's own
+    # skill directories alone.
+    for existing in PI_SKILLS.iterdir():
+        if existing.is_symlink() and str(existing.resolve()).startswith(str(root)):
+            if existing.name not in wanted or existing.resolve() != wanted[existing.name]:
+                existing.unlink()
+    for name, target in wanted.items():
+        link = PI_SKILLS / name
+        if not link.exists() and not link.is_symlink():
+            link.symlink_to(target)
+    return f"{len(wanted)} skill(s) linked into {PI_SKILLS} (restart pi)"
+
+
+AGENTS = (("claude-code", reconcile_claude), ("opencode", reconcile_opencode), ("pi", reconcile_pi))
+
+
+def reconcile(root, enabled):
+    seen = False
+    for label, fn in AGENTS:
+        status = fn(root, enabled)
+        if status is None:
+            continue
+        seen = True
+        log(f"{label}: {status}")
+    if not seen:
+        log("no supported agent found on PATH (claude, opencode, pi)")
+
+
+# --- commands -----------------------------------------------------------------
+
+
+def cmd_search(args):
+    catalog, _ = load_catalog()
+    enabled = load_state()["enabled"]
+    terms = [t.lower() for t in args if t.strip()]
+    if not terms:
+        return cmd_list([])
+
+    scored = [(sum(1 for t in terms if t in haystack(e)), e) for e in catalog["plugins"]]
+    hits = sorted(((s, e) for s, e in scored if s), key=lambda p: (-p[0], p[1].get("name", "")))
+    if not hits:
+        log(f"nothing matches: {' '.join(terms)} ({len(catalog['plugins'])} entries; try `llm-share list`)")
+        return 1
+
+    print(f"{len(hits)} match(es) for: {' '.join(terms)}   (* = already enabled)\n")
+    best = hits[0][0]
+    for count, entry in hits:
+        print(render(entry, enabled))
+        if count < best:
+            print("      (weaker match)")
+        print()
+    print("Enable with:  llm-share install <name>")
+    return 0
+
+
+def cmd_list(_args):
+    catalog, _ = load_catalog()
+    enabled = load_state()["enabled"]
+    print(f"{len(catalog['plugins'])} plugin(s) in '{MARKETPLACE}'   (* = enabled)\n")
+    for entry in catalog["plugins"]:
+        print(render(entry, enabled))
+        print()
+    return 0
+
+
+def cmd_install(args):
+    if not args:
+        log("usage: llm-share install <plugin>...")
+        return 2
+    catalog, root = load_catalog()
+    state = load_state()
+    for name in args:
+        if entry_for(catalog, name) is None:
+            log(f"no plugin named '{name}' in the catalog. Try: llm-share search {name}")
+            return 1
+        if name not in state["enabled"]:
+            state["enabled"].append(name)
+    save_state(state)
+    reconcile(root, state["enabled"])
+    log("restart your agent to pick the new skills up")
+    return 0
+
+
+def cmd_remove(args):
+    if not args:
+        log("usage: llm-share remove <plugin>...")
+        return 2
+    _, root = load_catalog()
+    state = load_state()
+    for name in args:
+        if name == DISCOVERY_PLUGIN:
+            log(f"refusing to remove '{DISCOVERY_PLUGIN}' — it is how anything else is found")
+            return 1
+        if name in state["enabled"]:
+            state["enabled"].remove(name)
+    save_state(state)
+    reconcile(root, state["enabled"])
+    return 0
+
+
+def cmd_sync(_args):
+    url = os.environ.get("LLM_SHARE_CATALOG_URL")
+    if CATALOG.is_dir() and (CATALOG / ".git").exists():
+        result = subprocess.run(
+            ["git", "-C", str(CATALOG), "pull", "--ff-only", "--quiet"],
+            capture_output=True, text=True, check=False,
+        )
+        if result.returncode:
+            log(f"WARNING: refresh failed: {result.stderr.strip() or 'unknown error'}")
+        else:
+            log(f"catalog refreshed at {CATALOG}")
+    elif url:
+        CATALOG.parent.mkdir(parents=True, exist_ok=True)
+        result = subprocess.run(
+            ["git", "clone", "--quiet", url, str(CATALOG)],
+            capture_output=True, text=True, check=False,
+        )
+        if result.returncode:
+            log(f"ERROR: clone failed: {result.stderr.strip() or 'unknown error'}")
+            return 1
+        log(f"catalog cloned to {CATALOG}")
+    else:
+        log("no catalog clone and LLM_SHARE_CATALOG_URL is unset")
+        return 2
+
+    _, root = load_catalog()
+    reconcile(root, load_state()["enabled"])
+    return 0
+
+
+def cmd_doctor(_args):
+    print(f"catalog   {CATALOG}  {'ok' if (CATALOG / '.claude-plugin').is_dir() else 'MISSING — run llm-share sync'}")
+    print(f"state     {STATE}  {'ok' if STATE.is_file() else 'not yet written'}")
+    print(f"enabled   {', '.join(load_state()['enabled'])}\n")
+
+    catalog_root = CATALOG if (CATALOG / ".claude-plugin").is_dir() else None
+    for label, binary, check in (
+        ("Claude Code", "claude", CLAUDE_DIR / "settings.json"),
+        ("opencode", "opencode", OPENCODE_CFG),
+        ("pi", "pi", PI_SKILLS),
+    ):
+        if not have(binary):
+            print(f"{label:<12} not installed")
+            continue
+        wired = "no"
+        if label == "Claude Code":
+            settings = read_json(check, {})
+            wired = "yes" if MARKETPLACE in settings.get("extraKnownMarketplaces", {}) else "no"
+        elif label == "opencode":
+            paths = read_json(check, {}).get("skills", {}).get("paths", [])
+            wired = "yes" if catalog_root and any(str(catalog_root) in p for p in paths) else "no"
+        else:
+            wired = "yes" if check.is_dir() and any(p.is_symlink() for p in check.iterdir()) else "no"
+        print(f"{label:<12} installed, wired: {wired}   ({check})")
+    return 0
+
+
+COMMANDS = {
+    "search": cmd_search,
+    "list": cmd_list,
+    "install": cmd_install,
+    "remove": cmd_remove,
+    "sync": cmd_sync,
+    "doctor": cmd_doctor,
+}
+
+
+def main():
+    if len(sys.argv) < 2 or sys.argv[1] in ("-h", "--help", "help"):
+        print(__doc__)
+        return 0
+    command = COMMANDS.get(sys.argv[1])
+    if command is None:
+        log(f"unknown command '{sys.argv[1]}'. Try: llm-share help")
+        return 2
+    return command(sys.argv[2:])
+
+
+if __name__ == "__main__":
+    sys.exit(main())

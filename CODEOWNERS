@@ -9,7 +9,7 @@
 /package.json            @platform/llm-enablement
 /CODEOWNERS              @platform/llm-enablement
 
-# Discovery runs in every container.
+# Discovery and the llm-share CLI run in every container, under every agent.
 /plugins/llm-share/      @platform/llm-enablement
 
 # Teams own their own plugin directories.
