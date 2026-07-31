@@ -1,0 +1,19 @@
+# Review is the trust boundary for this catalog: merging here means running that
+# code inside everyone's agent container. See docs/DESIGN.md#security-model.
+#
+# GitLab syntax. Enforce with a protected `main` branch and required approvals.
+
+# The catalog manifest and container wiring change what every user gets.
+/.claude-plugin/         @platform/llm-enablement
+/bootstrap/              @platform/llm-enablement
+/package.json            @platform/llm-enablement
+/CODEOWNERS              @platform/llm-enablement
+
+# Discovery runs in every container.
+/plugins/llm-share/      @platform/llm-enablement
+
+# Teams own their own plugin directories.
+/plugins/ghidra-workflows/   @jon @security/reverse-engineering
+
+# Anything not matched above still needs platform review.
+*                        @platform/llm-enablement

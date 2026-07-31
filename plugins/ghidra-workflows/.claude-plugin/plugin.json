@@ -1,0 +1,31 @@
+{
+  "name": "ghidra-workflows",
+  "displayName": "Ghidra RE Workflows",
+  "version": "0.1.0",
+  "description": "Drive Ghidra headless analysis from Claude: import binaries, auto-analyse, decompile functions, and iterate on rename/retype passes with the model.",
+  "author": {
+    "name": "Jon Ashcroft",
+    "email": "jon@example.com"
+  },
+  "license": "MIT",
+  "keywords": [
+    "ghidra",
+    "reverse-engineering",
+    "decompiler",
+    "binary-analysis"
+  ],
+  "userConfig": {
+    "ghidra_install_dir": {
+      "type": "directory",
+      "title": "Ghidra installation directory",
+      "description": "Path to the unpacked Ghidra release (the directory containing support/analyzeHeadless).",
+      "required": true
+    },
+    "project_dir": {
+      "type": "directory",
+      "title": "Ghidra project directory",
+      "description": "Where headless projects are created. Must be writable inside the container.",
+      "default": "/work/ghidra-projects"
+    }
+  }
+}

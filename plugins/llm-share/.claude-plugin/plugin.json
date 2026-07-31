@@ -1,0 +1,12 @@
+{
+  "name": "llm-share",
+  "displayName": "LLM Share (discovery)",
+  "version": "0.1.0",
+  "description": "Finds team skills and workflows in the shared catalog by topic, tool or teammate name, then installs them.",
+  "author": {
+    "name": "Platform / LLM Enablement",
+    "email": "llm-enablement@example.com"
+  },
+  "license": "MIT",
+  "keywords": ["discovery", "catalog", "onboarding", "bootstrap"]
+}

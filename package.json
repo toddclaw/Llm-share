@@ -1,0 +1,10 @@
+{
+  "name": "@example/llm-share",
+  "version": "0.1.0",
+  "description": "Shared LLM learnings, skills and workflows for the team. Consumable by Claude Code (as a plugin marketplace) and by pi (as a package).",
+  "license": "MIT",
+  "keywords": ["pi-package", "claude-code", "skills"],
+  "pi": {
+    "skills": ["./plugins/*/skills"]
+  }
+}

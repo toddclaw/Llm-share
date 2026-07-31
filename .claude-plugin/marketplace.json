@@ -1,0 +1,51 @@
+{
+  "name": "llm-share",
+  "description": "Shared LLM learnings, skills and workflows for the whole team. Add this one marketplace and everything else follows.",
+  "version": "0.1.0",
+  "owner": {
+    "name": "Platform / LLM Enablement",
+    "email": "llm-enablement@example.com"
+  },
+  "plugins": [
+    {
+      "name": "llm-share",
+      "source": "./plugins/llm-share",
+      "displayName": "LLM Share (discovery)",
+      "description": "Finds team skills and workflows in the shared catalog by topic, tool or teammate name, then installs them. Start here.",
+      "version": "0.1.0",
+      "category": "core",
+      "keywords": ["discovery", "catalog", "onboarding", "bootstrap"],
+      "tags": ["core", "always-on"],
+      "author": {
+        "name": "Platform / LLM Enablement",
+        "email": "llm-enablement@example.com"
+      },
+      "license": "MIT"
+    },
+    {
+      "name": "ghidra-workflows",
+      "source": "./plugins/ghidra-workflows",
+      "displayName": "Ghidra RE Workflows",
+      "description": "Drive Ghidra headless analysis from Claude: import binaries, auto-analyse, decompile functions, and iterate on rename/retype passes with the model.",
+      "version": "0.1.0",
+      "category": "reverse-engineering",
+      "keywords": [
+        "ghidra",
+        "reverse-engineering",
+        "re",
+        "decompiler",
+        "binary-analysis",
+        "malware",
+        "firmware",
+        "disassembly"
+      ],
+      "tags": ["reverse-engineering", "security", "binary"],
+      "author": {
+        "name": "Jon Ashcroft",
+        "email": "jon@example.com"
+      },
+      "homepage": "https://gitlab.example.com/llm-share/catalog/-/tree/main/plugins/ghidra-workflows",
+      "license": "MIT"
+    }
+  ]
+}

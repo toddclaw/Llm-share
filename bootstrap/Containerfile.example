@@ -1,0 +1,50 @@
+# Example of wiring llm-share into a locked-down agent container.
+# Adapt to your existing base image — the point is the last three sections.
+
+FROM registry.example.com/base/agent-runtime:latest
+
+USER root
+RUN dnf install -y git openssh-clients python3 && dnf clean all
+
+# --- agents -------------------------------------------------------------------
+RUN npm install -g @anthropic-ai/claude-code @mariozechner/pi
+
+# --- bake the host key in ------------------------------------------------------
+# Claude Code suppresses interactive SSH prompts, so an unknown host key fails the
+# clone outright instead of asking. Pinning it at build time is also what stops the
+# container from trusting whatever key it is handed at runtime.
+RUN mkdir -p /etc/ssh && \
+    ssh-keyscan -H gitlab.example.com > /etc/ssh/ssh_known_hosts 2>/dev/null
+
+# --- bootstrap ----------------------------------------------------------------
+COPY bootstrap/llm-share-bootstrap.sh /usr/local/bin/llm-share-bootstrap
+RUN chmod 0755 /usr/local/bin/llm-share-bootstrap
+
+# Only the catalog URL is baked in. Every secret arrives at runtime.
+ENV LLM_SHARE_CATALOG_URL="ssh://git@gitlab.example.com/llm-share/catalog.git" \
+    LLM_SHARE_GIT_AUTH="ssh" \
+    LLM_SHARE_DEFAULT_PLUGINS="llm-share"
+
+USER agent
+ENTRYPOINT ["/bin/bash", "-lc", "llm-share-bootstrap && exec \"$@\"", "--"]
+CMD ["claude"]
+
+# ------------------------------------------------------------------------------
+# Run it — secrets come from podman, never from a file in the image or the repo:
+#
+#   podman secret create anthropic_api_key -
+#   podman run --rm -it \
+#     --secret anthropic_api_key,type=env,target=ANTHROPIC_API_KEY \
+#     --volume "$SSH_AUTH_SOCK:/ssh-agent:ro" --env SSH_AUTH_SOCK=/ssh-agent \
+#     --volume "$PWD:/work:Z" --workdir /work \
+#     agent-runtime:llm-share
+#
+# Where SSH egress is blocked, swap to a read-only GitLab deploy token:
+#
+#   podman secret create gitlab_token -
+#   podman run --rm -it \
+#     --secret anthropic_api_key,type=env,target=ANTHROPIC_API_KEY \
+#     --secret gitlab_token,type=env,target=GITLAB_TOKEN \
+#     --env LLM_SHARE_GIT_AUTH=token \
+#     --env LLM_SHARE_CATALOG_URL=https://gitlab.example.com/llm-share/catalog.git \
+#     ...
